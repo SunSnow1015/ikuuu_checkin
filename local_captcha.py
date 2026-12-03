@@ -45,12 +45,17 @@ def parse_response(content, callback):
 
 
 class LocalCaptcha:
-    def __init__(self, captcha_id, base_url, timeout_seconds=120, max_attempts=3, risk_type=None):
+    def __init__(self, captcha_id, base_url, timeout_seconds=120, max_attempts=3, risk_type=None,
+                 nine_solver='off', clip_model_dir=None):
         if not re.fullmatch(r'[a-fA-F0-9]{32}', captcha_id):
             raise ValueError('captcha_id 格式无效')
         if not 1 <= timeout_seconds <= 600 or not 1 <= max_attempts <= 5:
             raise ValueError('验证码超时须为 1–600 秒，尝试次数须为 1–5')
+        if nine_solver not in ('off', 'clip'):
+            raise ValueError('nine_solver 仅支持 off 或 clip')
         self.captcha_id = captcha_id
+        self.nine_solver = nine_solver
+        self.clip_model_dir = clip_model_dir
         self.deadline = time.monotonic() + timeout_seconds
         self.max_attempts = max_attempts
         self.risk_type = risk_type
@@ -61,6 +66,7 @@ class LocalCaptcha:
         })
         self.script_configs = {}
         self.word_recognizer = None
+        self.nine_recognizer = None
 
     def close(self):
         self.session.close()
@@ -88,6 +94,12 @@ class LocalCaptcha:
         content = self.fetch(API_BASE + path, {**params, 'callback': callback}, limit=1_000_000)
         return parse_response(content, callback)
 
+    def nine_ready(self):
+        if self.nine_solver != 'clip':
+            return False
+        import clip_nine
+        return clip_nine.available(self.clip_model_dir)
+
     def load(self):
         params = {
             'captcha_id': self.captcha_id,
@@ -98,8 +110,15 @@ class LocalCaptcha:
         if self.risk_type:
             params['risk_type'] = self.risk_type
         data = self.call_api('/load', params)
-        if data.get('captcha_type') not in ('icon', 'word'):
-            raise ProtocolError('本地后端暂不支持题型：' + str(data.get('captcha_type')))
+        captcha_type = data.get('captcha_type')
+        if captcha_type == 'nine':
+            if not self.nine_ready():
+                raise ProtocolError('本地后端未启用九宫格识别，需设置 IKUUU_CAPTCHA_NINE=clip 并准备 CLIP 模型')
+            nine_nums = data.get('nine_nums')
+            if not isinstance(nine_nums, int) or not 1 <= nine_nums < 9:
+                raise ProtocolError('极验九宫格目标数量异常')
+        elif captcha_type not in ('icon', 'word'):
+            raise ProtocolError('本地后端暂不支持题型：' + str(captcha_type))
         if not isinstance(data.get('ques'), list) or not 1 <= len(data['ques']) <= 5:
             raise ProtocolError('极验提示图片数量异常')
         return data
@@ -109,6 +128,11 @@ class LocalCaptcha:
 
         background = self.fetch(asset_url(data['imgs']))
         prompts = [self.fetch(asset_url(path)) for path in data['ques']]
+        if data['captcha_type'] == 'nine':
+            import clip_nine
+            if self.nine_recognizer is None:
+                self.nine_recognizer = clip_nine.NineClip(self.clip_model_dir)
+            return self.nine_recognizer.recognize(background, prompts[0], data['nine_nums'])
         if data['captcha_type'] == 'icon':
             return match_icons(background, prompts)
         if self.word_recognizer is None:
@@ -121,7 +145,8 @@ class LocalCaptcha:
         if script_url not in self.script_configs:
             script = self.fetch(script_url).decode('utf-8')
             self.script_configs[script_url] = parse_script_config(script)
-        if len(points) != len(data['ques']):
+        expected = data['nine_nums'] if data['captcha_type'] == 'nine' else len(data['ques'])
+        if len(points) != expected:
             raise ProtocolError('识别坐标数量与提示数量不一致')
         w = make_w(data, self.captcha_id, points, image_size, elapsed_ms, self.script_configs[script_url], self.deadline)
         result = self.call_api('/verify', {
@@ -165,14 +190,19 @@ class LocalCaptcha:
 
 def worker():
     solver = None
+    nine = False
     try:
         config = json.load(sys.stdin)
+        nine = config.get('nine_solver') == 'clip'
         solver = LocalCaptcha(**config)
         with contextlib.redirect_stdout(sys.stderr):
             solution = solver.solve()
         return {'solution': solution}
     except ImportError:
-        return {'error': '缺少本地识别依赖，请按 README 安装 requirements-local.txt 与 rapidocr_onnxruntime'}
+        missing = 'requirements-local.txt 与 rapidocr_onnxruntime'
+        if nine:
+            missing += '，九宫格另需 requirements-clip.txt 与 CLIP 模型'
+        return {'error': '缺少本地识别依赖，请按 README 安装 ' + missing}
     except requests.RequestException as error:
         return {'error': f'极验网络请求失败（{type(error).__name__}）'}
     except (ValueError, KeyError, TypeError, RuntimeError, TimeoutError) as error:

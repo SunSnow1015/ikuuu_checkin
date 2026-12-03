@@ -49,6 +49,8 @@ Settings → Secrets and variables → Actions
 | IKUUU_ANTICAPTCHA_API_KEY | 仅外部服务 | 本地模式不读取、不需要此 Key |
 | IKUUU_CAPTCHA_TIMEOUT_SECONDS | 可选 | 总超时，默认 120 秒，本地模式范围 1–600，超时终止识别子进程 |
 | IKUUU_CAPTCHA_MAX_ATTEMPTS | 可选 | 本地最多获取几次新题，默认 3，范围 1–5 |
+| IKUUU_CAPTCHA_NINE | 可选 | 九宫格题型开关，默认 `off`；设为 `clip` 才启用本地 CLIP 识别（需另装依赖与模型） |
+| IKUUU_CLIP_MODEL | 启用 nine 时必填 | CLIP 模型目录，含 vision/text ONNX 与 tokenizer，见下文 |
 | IKUUU_CAPTCHA_POLL_INTERVAL_SECONDS | 仅外部服务 | 轮询间隔(秒) |
 | IKUUU_IMAP_PROVIDER | 可选 | 邮箱类型，默认 auto 自动识别 |
 | IKUUU_IMAP_HOST | 自定义时 | IMAP 服务器 |
@@ -62,13 +64,45 @@ Settings → Secrets and variables → Actions
 
 - 图标：按提示图进行彩色目标分离、旋转与仿射图形匹配和一对一分配，不依赖固定类别的图标分类模型。低匹配分或结果有歧义时拒绝提交。
 - 文字：使用 RapidOCR（DBNet 场景文字检测 + ONNX 识别）定位背景手绘字并读字；相邻字被合并到一个检测框时按横/竖排拆分，再对每个目标字的子框复核识别。提示字无法识别、缺字、重复匹配或复核不一致时拒绝提交。已在 2 组真实 iKuuu 文字题上离线匹配出正确点击位置，但尚未向极验提交，不能承诺通过率。
-- 运行时按极验实际返回的 `captcha_type` 分流，不强制切成图标题。当前仅支持 `icon` / `word`，其他题型明确报错。
+- 运行时按极验实际返回的 `captcha_type` 分流，不强制切成图标题。默认支持 `icon` / `word`；`nine`（九宫格）为可选模块，需显式开启并自备模型，未开启时遇到该题型明确报错，其余题型仍明确报错。
 - 参考 [GeekedTest](https://github.com/SunSnow1015/GeekedTest) 的协议实现，并保留其 MIT 许可；参考 [Geetest4_yolov8](https://github.com/SunSnow1015/Geetest4_yolov8) 的检测与匹配思路，但不引入其大体积 Torch/Paddle 环境或授权不明确的权重。
 - 本地模式即使残留外部 API Key 或 fallback 配置也不会回退付费识别。仍需联网访问 iKuuu、极验官方加载/图片/验证接口，这不是离线签到。
 - 模型随 Python 依赖在安装时下载，运行时不下载模型，也不需要 GPU、浏览器或自建识别 HTTP 服务。首次安装需要额外磁盘空间；建议使用 Linux x86_64 的 Actions 或容器。
 - 协议更新仍可能导致失败；静态提取客户端参数不等于保证所有后续版本可用，不执行下载的 JavaScript。
 
 当前验收仅限本地：3 组已保存的真实图标题均完成正确顺序匹配；2 组真实文字题（勾/魂/面、菜/头/饼）离线匹配出的点击中心均落在对应字上；合成中文场景完成检测与识别。这些样本不代表总体通过率。尚未向真实极验提交结果或完成登录签到，GitHub Actions 执行、Docker 运行及 OpenWrt 运行均未实测。
+
+### 可选：九宫格（nine）本地 CLIP 识别
+
+默认关闭，不安装任何额外依赖也能照常签到 `icon` / `word`。开启后 `nine` 题型同样只走本地识别，不调用付费识别 API。
+
+1. 安装可选依赖（包含本地识别基础依赖）：
+
+```sh
+python -m pip install -r requirements-clip.txt
+python -m pip install --no-deps rapidocr_onnxruntime==1.4.4
+```
+
+2. 自备 CLIP ViT-L/14@224 的 ONNX 权重与 tokenizer，目录结构如下（约 1.7 GB）：
+
+```text
+IKUUU_CLIP_MODEL/
+  clip_vit_l14_vision.onnx    # 也可命名 vision.onnx
+  clip_vit_l14_text.onnx      # 也可命名 text.onnx
+  tokenizer/                  # tokenizer.json、tokenizer_config.json、vocab.json、merges.txt、special_tokens_map.json
+```
+
+tokenizer 文件也可直接放在模型目录根下。权重需自行从可信来源获取（例如 `Xenova/clip-vit-large-patch14` 的 ONNX 导出），仓库不分发权重，运行时也不下载模型。
+
+3. 设置 `IKUUU_CAPTCHA_NINE=clip` 与 `IKUUU_CLIP_MODEL=/path/to/models`。模型或依赖缺失时该题型明确报错，不会静默回退到付费识别。
+
+识别方式：提示图标先与 150 个名词的文本嵌入比对认类别，再用该类别的照片模板文本嵌入排序 9 格照片，取前 `nine_nums` 格的中心作为点击位置。格子做 crop + letterbox 双变换嵌入平均（TTA），照片端用 4 个模板集成；透明图标先合成到白底。
+
+置信度门控：第 k 名与第 k+1 名的余弦差低于 `0.02` 时弃答，重新取一张新题（计入 `IKUUU_CAPTCHA_MAX_ATTEMPTS`），不提交猜测结果。词表缺少真实类别时模型可能自信地选错，因此弃答换题比硬答更安全。未开启该模块时遇到 `nine` 会明确报错并结束本次登录尝试，登录重试会重新取题。
+
+资源与耗时：CPU 单题通常 13–20 秒（内存紧张时实测出现过 50 秒以上），峰值内存约 3.6 GB。建议 GitHub Actions 或内存 ≥4 GB 的容器/主机；OpenWrt 路由器请保持默认 `off`。在 Actions 上开启需自行解决 1.7 GB 模型的缓存或下载，否则每次运行都要重新拉取。
+
+离线验收（80 个真实 `nine` 样本，人工标注，阈值 0.02 冻结）：不加门控 78/80 = 97.5%；加门控后敢答即对 75/75 = 100%，覆盖率 93.75%（5 题弃答换题）。门控结果已用上线代码路径 `clip_nine.NineClip` 逐题复核：第一批 held-out 37/37、第二批 38/38，弃答样本与离线原型完全一致。这是离线识别准确率，本项目尚未向极验提交过 `nine` 结果，不能承诺服务端通过率。
 
 ---
 **ACCOUNTS 写法：**  
@@ -111,7 +145,7 @@ python -m unittest discover -s tests -v
 python auto_check_in_ikuuu.py
 ```
 
-账号和邮箱参数通过环境变量配置。本地模式不能只订阅单个签到脚本：青龙需要保留同目录的 `local_captcha.py`、`captcha_images.py` 和 `geetest_protocol.py`，并使用实际执行脚本的 Python 安装依赖。邮箱的 SSL / STARTTLS 连接会校验证书及主机名；自建邮箱需使用受信任证书，不应通过切换明文连接绕过证书错误。
+账号和邮箱参数通过环境变量配置。本地模式不能只订阅单个签到脚本：青龙需要保留同目录的 `local_captcha.py`、`captcha_images.py` 和 `geetest_protocol.py`（启用九宫格时还需 `clip_nine.py`），并使用实际执行脚本的 Python 安装依赖。邮箱的 SSL / STARTTLS 连接会校验证书及主机名；自建邮箱需使用受信任证书，不应通过切换明文连接绕过证书错误。
 
 Docker 构建及单次执行：
 

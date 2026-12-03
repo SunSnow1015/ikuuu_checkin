@@ -1,0 +1,4 @@
+# 可选：本地 CLIP 九宫格（nine）识别。默认不安装，icon / word 题型不受影响。
+# 安装后仍需自备 CLIP 模型文件，见 README「可选：九宫格（nine）本地 CLIP 识别」。
+-r requirements-local.txt
+transformers==5.20.2

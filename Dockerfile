@@ -7,7 +7,7 @@ RUN apt-get update \
 COPY requirements.txt requirements-local.txt ./
 RUN pip install --no-cache-dir -r requirements-local.txt \
     && pip install --no-cache-dir --no-deps rapidocr_onnxruntime==1.4.4
-COPY auto_check_in_ikuuu.py local_captcha.py captcha_images.py geetest_protocol.py GeekedTest.LICENSE ./
+COPY auto_check_in_ikuuu.py local_captcha.py captcha_images.py geetest_protocol.py clip_nine.py GeekedTest.LICENSE ./
 RUN useradd --system --uid 10001 --home-dir /app checkin \
     && install -d -o checkin -g checkin /app/data
 USER checkin

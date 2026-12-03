@@ -434,6 +434,8 @@ def get_login_opts():
     timeout_seconds = _env_int(['IKUUU_CAPTCHA_TIMEOUT_SECONDS', 'CAPTCHA_TIMEOUT_SECONDS'], 120)
     poll_interval_seconds = _env_int(['IKUUU_CAPTCHA_POLL_INTERVAL_SECONDS', 'CAPTCHA_POLL_INTERVAL_SECONDS'], 3)
     max_attempts = _env_int(['IKUUU_CAPTCHA_MAX_ATTEMPTS'], 3)
+    nine = (os.getenv('IKUUU_CAPTCHA_NINE') or 'off').strip().lower()
+    clip_model_dir = os.getenv('IKUUU_CLIP_MODEL') or None
     remember_me = os.getenv('IKUUU_REMEMBER_ME')
     if remember_me is None:
         remember_me = 'off'
@@ -452,6 +454,8 @@ def get_login_opts():
             'timeout_seconds': timeout_seconds,
             'poll_interval_seconds': poll_interval_seconds,
             'max_attempts': max_attempts,
+            'nine': nine,
+            'clip_model_dir': clip_model_dir,
         }
     }
 
@@ -608,6 +612,10 @@ def solve_captcha_local(base_url, captcha_id, init_params, solver_cfg):
         'max_attempts': int(solver_cfg.get('max_attempts', 3)),
         'risk_type': (init_params or {}).get('riskType'),
     }
+    nine = solver_cfg.get('nine') or 'off'
+    if nine != 'off':
+        config['nine_solver'] = nine
+        config['clip_model_dir'] = solver_cfg.get('clip_model_dir')
     if not 1 <= timeout <= 600:
         return None, '本地验证码超时须为 1–600 秒'
     try:
